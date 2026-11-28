@@ -4,6 +4,23 @@ import sys
 import time
 from _utils import column_summary
 
+
+def _past_aggregates(df: pd.DataFrame, key: str) -> tuple[pd.Series, pd.Series, pd.Series]:
+    """
+    Point-in-time aggregates of 'amount' per `key`, using only rows that come BEFORE each row.
+    `df` must already be sorted chronologically.
+
+    Returns:
+        (prior_count, prior_mean, prior_max). prior_mean / prior_max are NaN when there is no history.
+    """
+    g = df.groupby(key, sort=False)['amount']
+    prior_count = g.cumcount()
+    prior_sum = g.cumsum() - df['amount']
+    prior_mean = (prior_sum / prior_count).where(prior_count > 0)
+    prior_max = g.cummax().groupby(df[key], sort=False).shift(1)
+    return prior_count, prior_mean, prior_max
+
+
 def load_data(data_path: str) -> None:
 
     start_time = time.time()
@@ -69,41 +86,34 @@ def load_data(data_path: str) -> None:
         df = df[df['amount']>=0]
         print(f'ℹ️ [INFO] Current number of entries: {len(df)}.')
 
+    except Exception as e:
+        print(f'⚠️ [SYS] An error ocurred while removing negative amounts: {e}.')
+        sys.exit(1)
+
+
+    # Aggregate features (v2: point-in-time, label-free)
+    # v1 computed these over the WHOLE dataset and only over target==0 rows, so every row's
+    # features depended on future transactions and on the labels themselves (label leakage).
+    # v2 computes them for each row from the client's/card's strictly EARLIER transactions only,
+    # without using labels. Unlabeled transactions are still present here, so they count as history
+    # (they are real past transactions); they are dropped right after.
+
+    try:
+        df = df.sort_values(['date', 'id_trans'], kind='mergesort').reset_index(drop=True)
+
+        df['trans_count_cli'], df['avg_amount_cli'], df['max_amount_cli'] = _past_aggregates(df, 'client_id_x')
+        df['trans_count_card'], _, _ = _past_aggregates(df, 'card_id')
+    except Exception as e:
+        print(f'⚠️ [SYS] An error ocurred while aggregating features: {e}.')
+        sys.exit(1)
+
+    try:
         print(f'ℹ️ [INFO] Dropping unlabeled transactions...')
         df = df[~df['target'].isnull()]
         print(f'ℹ️ [INFO] Current number of entries: {len(df)}.')
         df['errors'] = df['errors'].fillna('No errors')
-
-
     except Exception as e:
-        print(f'⚠️ [SYS] An error ocurred while removing rare values & filling nulls: {e}.')
-        sys.exit(1)
-
-
-    # Aggregate features
-
-    try:
-        trans_count_cli = df[df['target']==0].groupby('client_id_x')['id_trans'].count().reset_index()
-        trans_count_cli.columns = ['client_id_x', 'trans_count_cli']
-
-        df = pd.merge(df, trans_count_cli, on='client_id_x', how='left')
-
-        avg_amount_cli = df[df['target']==0].groupby('client_id_x')['amount'].mean().reset_index()
-        avg_amount_cli.columns = ['client_id_x', 'avg_amount_cli']
-
-        df = pd.merge(df, avg_amount_cli, on='client_id_x', how='left')
-
-        max_amount_cli = df[df['target']==0].groupby('client_id_x')['amount'].max().reset_index()
-        max_amount_cli.columns = ['client_id_x', 'max_amount_cli']
-
-        df = pd.merge(df, max_amount_cli, on='client_id_x', how='left')
-
-        trans_count_card = df[df['target']==0].groupby('card_id')['id_trans'].count().reset_index()
-        trans_count_card.columns = ['card_id', 'trans_count_card']
-
-        df = pd.merge(df, trans_count_card, on='card_id', how='left')
-    except Exception as e:
-        print(f'⚠️ [SYS] An error ocurred while aggregating features: {e}.')
+        print(f'⚠️ [SYS] An error ocurred while removing unlabeled rows & filling nulls: {e}.')
         sys.exit(1)
 
     # Drop columns
