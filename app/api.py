@@ -89,7 +89,7 @@ from fastapi import FastAPI
 app = FastAPI(
     title='Fraud Prediction System',
     description='System for predicting fraudulent card transactions',
-    version='1.0.0'
+    version='2.0.0'
 )
 
 # HEALTH CHECK

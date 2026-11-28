@@ -12,7 +12,7 @@ COPY app/app_requirements.txt .
 RUN pip install --no-cache-dir -r app_requirements.txt
 
 # Copy app code, model artifact, category metadata, launcher
-COPY app/api.py app/frontend.py app/model.py app/serving_model.pkl app/valid_categories.json app/runapp.sh ./
+COPY app/api.py app/frontend.py app/model.py app/serving_model.pkl app/serving_config.json app/valid_categories.json app/runapp.sh ./
 
 # Make bash script executable
 RUN chmod +x runapp.sh

@@ -1,7 +1,9 @@
+import json
 import pickle
 import pandas as pd
 
 file_name = 'serving_model.pkl'
+config_name = 'serving_config.json'
 
 
 try:
@@ -10,6 +12,15 @@ try:
 except Exception as e:
     print(f"Error loading model: {e}")
     model = None
+
+# v2: the decision threshold is chosen for a stated goal (max recall with precision >= 0.5)
+# and exported with the model by src/export_model.py, instead of the default 0.5.
+try:
+    with open(config_name) as f:
+        THRESHOLD = float(json.load(f)['threshold'])
+except Exception as e:
+    print(f"Error loading serving config, falling back to threshold 0.5: {e}")
+    THRESHOLD = 0.5
 
 
 FEATURE_ORDER = [
@@ -30,6 +41,6 @@ def predict_pipeline(X) -> tuple[int, float]:
     for col in CAT_COLUMNS:
         pred_df[col] = pred_df[col].astype('category')
 
-    y_pred = int(model.predict(pred_df)[0])
     y_prob = float(model.predict_proba(pred_df)[:,1][0])
+    y_pred = int(y_prob >= THRESHOLD)
     return y_pred, y_prob

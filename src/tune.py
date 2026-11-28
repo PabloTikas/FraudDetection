@@ -1,13 +1,12 @@
 import pandas as pd
 from xgboost import XGBClassifier
-from sklearn.model_selection import train_test_split
 import optuna
-from sklearn.model_selection import StratifiedKFold
+from sklearn.model_selection import TimeSeriesSplit
 from sklearn.metrics import average_precision_score
 import numpy as np
 import sys
 from pathlib import Path
-from _utils import split_data
+from _utils import split_data, split_validation
 import time
 import json
 
@@ -17,11 +16,26 @@ import json
 def tune_model(X_train: pd.DataFrame, y_train: pd.Series) -> None:
     start_time = time.time()
     try:
-        # Subsample data for tuning (for limited computational power)
-        X_tune, _, y_tune, _ = train_test_split(X_train, y_train,
-                                                train_size=0.5,
-                                                stratify=y_train,
-                                                random_state=123)
+        # v2: exclude the validation slice used later for threshold selection (train.py),
+        # then keep the most recent 50% of the remaining period (contiguous, time order preserved)
+        # instead of a random stratified subsample (for limited computational power).
+        X_fit, _, y_fit, _ = split_validation(X_train, y_train)
+        n_start = len(X_fit) // 2
+        X_tune, y_tune = X_fit.iloc[n_start:], y_fit.iloc[n_start:]
+        print(f'ℹ️ [INFO] Tuning subsample shape: {X_tune.shape}, fraud rate: {y_tune.mean():.5f}')
+
+        # v2: time-ordered CV, each fold trains on the past and validates on the following period.
+        # Fraud in this dataset comes in waves (e.g. 2011 and 2017 are almost fraud-free), so a validation
+        # window can contain zero frauds; PR-AUC is undefined there, so such folds are skipped.
+        folds = []
+        for i, (train_idx, val_idx) in enumerate(TimeSeriesSplit(n_splits=3).split(X_tune)):
+            n_tr_fraud, n_val_fraud = int(y_tune.iloc[train_idx].sum()), int(y_tune.iloc[val_idx].sum())
+            usable = n_tr_fraud > 0 and n_val_fraud > 0
+            print(f"ℹ️ [INFO] CV fold {i + 1}: train frauds={n_tr_fraud}, val frauds={n_val_fraud} -> {'used' if usable else 'SKIPPED'}")
+            if usable:
+                folds.append((train_idx, val_idx))
+        if not folds:
+            raise ValueError('No CV fold has frauds in both train and validation.')
     except Exception as e:
         print(f'⚠️ [SYS] An error ocurred while splitting the data: {e}.')
         sys.exit(1)
@@ -51,10 +65,9 @@ def tune_model(X_train: pd.DataFrame, y_train: pd.Series) -> None:
             **params
         )
 
-        cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=123)
         scores = []
 
-        for train_idx, val_idx in cv.split(X_tune, y_tune):
+        for train_idx, val_idx in folds:
             X_tr  = X_tune.iloc[train_idx]
             X_val = X_tune.iloc[val_idx]
             y_tr  = y_tune.iloc[train_idx]
