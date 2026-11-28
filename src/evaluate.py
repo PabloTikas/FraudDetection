@@ -2,7 +2,6 @@ import pandas as pd
 import numpy as np
 from pathlib import Path
 import mlflow
-import mlflow.sklearn
 import mlflow.xgboost
 import matplotlib
 matplotlib.use('Agg')
@@ -14,7 +13,7 @@ import json
 import sys
 from _utils import split_data, MIN_PRECISION
 
-MODELS = {'xgb': ('xgb_model', 'XGBoost (tuned)'), 'logreg': ('logreg_model', 'Logistic Regression (baseline)')}
+MODELS = {'xgb': ('xgb_model', 'XGBoost (tuned)')}
 
 
 def _metrics_at(y_true: pd.Series, y_prob: np.ndarray, threshold: float) -> dict:
@@ -53,18 +52,15 @@ def evaluate_model(X_test: pd.DataFrame, y_test: pd.Series) -> None:
             experiment_ids=[experiment.experiment_id],
             filter_string=f"source_run_id = '{run_id}'"
         )}
-        models = {
-            'xgb': mlflow.xgboost.load_model(logged_models['xgb_model'].artifact_location),
-            'logreg': mlflow.sklearn.load_model(logged_models['logreg_model'].artifact_location),
-        }
+        models = {k: mlflow.xgboost.load_model(logged_models[name].artifact_location) for k, (name, _) in MODELS.items()}
         thresholds = {k: last_run.data.metrics[f'{k}_threshold'] for k in models}
-        print(f'ℹ️ [INFO] Models successfully retrieved from run {run_id}.')
+        print(f'ℹ️ [INFO] Model successfully retrieved from run {run_id}.')
     except Exception as e:
-        print(f'⚠️ [SYS] An error ocurred while retrieving last trained models: {e}.')
+        print(f'⚠️ [SYS] An error ocurred while retrieving last trained model: {e}.')
         sys.exit(1)
 
     try:
-        print(f'ℹ️ [INFO] Evaluating models on the most recent period (test set)...')
+        print(f'ℹ️ [INFO] Evaluating model on the most recent period (test set)...')
         results, curves = {}, {}
         for key, model in models.items():
             y_prob = model.predict_proba(X_test)[:, 1]
@@ -82,7 +78,7 @@ def evaluate_model(X_test: pd.DataFrame, y_test: pd.Series) -> None:
             print(f"ℹ️ [INFO]   @threshold {op['threshold']:.4f}: precision={op['precision']:.4f} | recall={op['recall']:.4f} | f1={op['f1']:.4f} | flagged={op['flagged']}")
             print(classification_report(y_test, (y_prob >= op['threshold']).astype(int), digits=4, zero_division=0))
     except Exception as e:
-        print(f'⚠️ [SYS] An error ocurred while evaluating models: {e}.')
+        print(f'⚠️ [SYS] An error ocurred while evaluating the model: {e}.')
         sys.exit(1)
 
     try:

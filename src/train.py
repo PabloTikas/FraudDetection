@@ -1,43 +1,15 @@
 import pandas as pd
 from xgboost import XGBClassifier
-from sklearn.compose import ColumnTransformer
-from sklearn.impute import SimpleImputer
-from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from pathlib import Path
 import json
 import sys
 import time
 import mlflow
-import mlflow.sklearn
 import mlflow.xgboost
 from _utils import split_data, split_validation, choose_threshold, MIN_PRECISION, VAL_SIZE
 
 PIPELINE_VERSION = 'v2'
-
-# Logistic regression is fit on the most recent rows of the fit period only, to stay within memory
-# (~16 GB RAM, one-hot + scaled design matrix). Set to None to use the whole fit period.
-LOGREG_MAX_ROWS = 2_000_000
-
-
-def build_logreg(X: pd.DataFrame) -> Pipeline:
-    cat_cols = X.select_dtypes(include='category').columns.tolist()
-    num_cols = [c for c in X.columns if c not in cat_cols]
-
-    preprocessor = ColumnTransformer([
-        ('num', Pipeline([
-            ('impute', SimpleImputer(strategy='median', add_indicator=True)),
-            ('scale', StandardScaler()),
-        ]), num_cols),
-        ('cat', OneHotEncoder(handle_unknown='infrequent_if_exist', max_categories=30), cat_cols),
-    ])
-
-    return Pipeline([
-        ('preprocess', preprocessor),
-        ('clf', LogisticRegression(class_weight='balanced', max_iter=1000, random_state=123)),
-    ])
 
 
 def train_model(X_train: pd.DataFrame, y_train: pd.Series) -> None:
@@ -70,7 +42,7 @@ def train_model(X_train: pd.DataFrame, y_train: pd.Series) -> None:
                 'aggregates': 'point-in-time, label-free',
                 'threshold_goal': f'max recall s.t. precision >= {MIN_PRECISION} (chosen on validation)',
             })
-            mlflow.log_params({'val_size': VAL_SIZE, 'min_precision': MIN_PRECISION, 'logreg_max_rows': LOGREG_MAX_ROWS})
+            mlflow.log_params({'val_size': VAL_SIZE, 'min_precision': MIN_PRECISION})
             mlflow.log_metric('Tuning PR-AUC score', best_value)
             mlflow.log_params(best_params)
 
@@ -85,32 +57,22 @@ def train_model(X_train: pd.DataFrame, y_train: pd.Series) -> None:
             )
             xgb_model_tuned.fit(X_fit, y_fit)
 
-            # --- Logistic regression baseline ---
-            print(f'ℹ️ [INFO] Training Logistic Regression baseline...')
-            X_lr, y_lr = X_fit, y_fit
-            if LOGREG_MAX_ROWS is not None and len(X_fit) > LOGREG_MAX_ROWS:
-                X_lr, y_lr = X_fit.iloc[-LOGREG_MAX_ROWS:], y_fit.iloc[-LOGREG_MAX_ROWS:]
-            logreg = build_logreg(X_lr)
-            logreg.fit(X_lr, y_lr)
-
             # --- Threshold selection on validation ---
-            for prefix, model in [('xgb', xgb_model_tuned), ('logreg', logreg)]:
-                val_prob = model.predict_proba(X_val)[:, 1]
-                op = choose_threshold(y_val, val_prob)
-                mlflow.log_metrics({
-                    f'{prefix}_threshold': op['threshold'],
-                    f'{prefix}_val_pr_auc': average_precision_score(y_val, val_prob),
-                    f'{prefix}_val_precision_at_threshold': op['precision'],
-                    f'{prefix}_val_recall_at_threshold': op['recall'],
-                    f'{prefix}_val_goal_met': float(op['goal_met']),
-                })
-                goal = 'goal met' if op['goal_met'] else f'precision >= {MIN_PRECISION} NOT reachable, using max-F1'
-                print(f"ℹ️ [INFO] {prefix}: threshold={op['threshold']:.4f} | val precision={op['precision']:.4f} | val recall={op['recall']:.4f} ({goal}).")
+            val_prob = xgb_model_tuned.predict_proba(X_val)[:, 1]
+            op = choose_threshold(y_val, val_prob)
+            mlflow.log_metrics({
+                'xgb_threshold': op['threshold'],
+                'xgb_val_pr_auc': average_precision_score(y_val, val_prob),
+                'xgb_val_precision_at_threshold': op['precision'],
+                'xgb_val_recall_at_threshold': op['recall'],
+                'xgb_val_goal_met': float(op['goal_met']),
+            })
+            goal = 'goal met' if op['goal_met'] else f'precision >= {MIN_PRECISION} NOT reachable, using max-F1'
+            print(f"ℹ️ [INFO] xgb: threshold={op['threshold']:.4f} | val precision={op['precision']:.4f} | val recall={op['recall']:.4f} ({goal}).")
 
             mlflow.xgboost.log_model(xgb_model_tuned, name='xgb_model')
-            mlflow.sklearn.log_model(logreg, name='logreg_model')
 
-        print(f'ℹ️ [INFO] Models successfully trained.')
+        print(f'ℹ️ [INFO] Model successfully trained.')
         print(f'ℹ️ [INFO] Artifacts saved to {mlflow_path}.')
 
         total_time = time.time() - start_time

@@ -27,14 +27,13 @@ import json
 import sys
 import time
 from _utils import choose_threshold, MIN_PRECISION
-from train import build_logreg, LOGREG_MAX_ROWS
 
 LABEL_DELAY_DAYS = 30
 TRAIN_WINDOW_MONTHS = 24
 TEST_SIZE = 0.2
 WARMUP_MONTHS = 2  # months scored before the test period, only to provide the first thresholds
 
-MODEL_NAMES = {'xgb': 'XGBoost (retrained monthly)', 'logreg': 'Logistic Regression (retrained monthly)'}
+MODEL_NAMES = {'xgb': 'XGBoost (retrained monthly)'}
 
 
 def _periods(df: pd.DataFrame) -> tuple[list[tuple[pd.Timestamp, pd.Timestamp]], pd.Timestamp]:
@@ -60,10 +59,7 @@ def _periods(df: pd.DataFrame) -> tuple[list[tuple[pd.Timestamp, pd.Timestamp]],
 def _fit_models(X: pd.DataFrame, y: pd.Series, best_params: dict) -> dict:
     xgb = XGBClassifier(enable_categorical=True, tree_method='hist', eval_metric='aucpr', random_state=123, **best_params)
     xgb.fit(X, y)
-    X_lr, y_lr = (X.iloc[-LOGREG_MAX_ROWS:], y.iloc[-LOGREG_MAX_ROWS:]) if LOGREG_MAX_ROWS and len(X) > LOGREG_MAX_ROWS else (X, y)
-    logreg = build_logreg(X_lr)
-    logreg.fit(X_lr, y_lr)
-    return {'xgb': xgb, 'logreg': logreg}
+    return {'xgb': xgb}
 
 
 def walk_forward(df: pd.DataFrame, output_root: Path) -> None:
@@ -174,7 +170,7 @@ def walk_forward(df: pd.DataFrame, output_root: Path) -> None:
 
         mlflow.set_tags({'pipeline_version': 'v2-walk-forward', 'evaluation': 'walk-forward, monthly retraining'})
         mlflow.log_params({'label_delay_days': LABEL_DELAY_DAYS, 'train_window_months': TRAIN_WINDOW_MONTHS,
-                           'min_precision': MIN_PRECISION, 'logreg_max_rows': LOGREG_MAX_ROWS, **best_params})
+                           'min_precision': MIN_PRECISION, **best_params})
         for k, s in summary.items():
             mlflow.log_metrics({f'{k}_wf_{name}': v for name, v in s.items()})
         for path in [plot_path, monthly_path, json_path]:
