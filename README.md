@@ -143,6 +143,19 @@ docker run -p 7860:7860 -p 8000:8000 fraud-detection
 ```
 Gradio UI: http://localhost:7860 · API docs: http://localhost:8000/docs
 
+**8. Deploy to Hugging Face Spaces**
+
+The [Space](https://huggingface.co/spaces/PabloTikas/FraudDetectionApp) is a **separate git repository**; it doesn't sync from GitHub. It holds only the serving files, plus its own `README.md` (with the Space configuration header), `Dockerfile` and `app/requirements.txt`. Every push to it triggers a rebuild. To deploy a new model:
+```bash
+git clone https://huggingface.co/spaces/PabloTikas/FraudDetectionApp
+cd FraudDetectionApp
+git lfs install
+# copy the updated serving files from this repo
+cp ../FraudDetection/app/{serving_model.pkl,serving_config.json,model.py,api.py,frontend.py,valid_categories.json} app/
+git add -A && git commit -m "Update serving model" && git push
+```
+The push asks for a Hugging Face access token with write permission. The Space shows *Building*, then *Running*, after a few minutes; build errors appear in its **Logs** tab.
+
 ## Data Source
 
 **Financial Transactions Dataset: Analytics (Kaggle)**
@@ -164,7 +177,7 @@ https://www.kaggle.com/datasets/computingvictor/transactions-fraud-datasets
 | **3. Modularization** | Turn the notebooks into a clean, importable Python pipeline | Separating concerns (load, preprocess, tune, train, evaluate) so the code can grow beyond notebooks | Python modules, MLflow |
 | **4. Serving** | Expose the model as a REST API with a frontend for non-technical users | Pydantic validation and automatic OpenAPI docs; coupling an API to an interactive UI | FastAPI, Uvicorn, Gradio |
 | **5. Containerization** | Package API, frontend and model into one reproducible image | Layer ordering for caching, system dependencies for ML wheels, running two services in one container | Docker |
-| **6. Deployment** | Publish the app at a public URL with no infrastructure to manage | Validating the end-to-end flow in a production-like environment | Hugging Face Spaces (Docker runtime), GitHub |
+| **6. Deployment** | Publish the app at a public URL with no infrastructure to manage | Validating the end-to-end flow in a production-like environment | Hugging Face Spaces (Docker runtime, deployed with git + Git LFS) |
 | **7. Methodology review (v2)** | Find and fix the evaluation errors of v1 | Label leakage and why a random split overstates performance; time-based splits and CV; choosing thresholds for a stated goal; concept drift and why fraud models must be retrained | pandas, XGBoost, scikit-learn, MLflow |
 
 ## Use of Artificial Intelligence
