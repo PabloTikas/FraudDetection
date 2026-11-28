@@ -7,3 +7,6 @@ outputs/
 __pycache__/
 mlruns/
 app/model/artifacts/
+# Tableau lock/backup files
+~*.twbr
+*.twbr
