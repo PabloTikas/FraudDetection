@@ -1,5 +1,7 @@
 import pandas as pd
-from sklearn.model_selection import train_test_split
+
+# Fraction of the (time-ordered) training period held out as validation for threshold selection.
+VAL_SIZE = 0.15
 
 def column_summary(df: pd.DataFrame) -> pd.DataFrame:
     """
@@ -34,18 +36,24 @@ def column_summary(df: pd.DataFrame) -> pd.DataFrame:
     summary_df = pd.DataFrame(summary_data)
     return summary_df
 
-def split_data(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series]:
+def split_data(df: pd.DataFrame, test_size: float = 0.2) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series]:
+    """
+    Time-based split (v2): train on the earliest (1 - test_size) of the timeline, test on the most recent period.
+    The cutoff is the (1 - test_size) quantile of 'date'. Returned frames are sorted chronologically and
+    'date' is removed from the features.
+    """
+    df = df.sort_values('date', kind='mergesort')
+    cutoff = df['date'].quantile(1 - test_size)
+    train_mask = df['date'] < cutoff
 
-    X = df.drop('target', axis=1)
-    y = df['target']
+    X = df.drop(['target', 'date'], axis=1)
+    y = df['target'].astype(int)
 
-    X_train, X_test, y_train, y_test = train_test_split(
-        X,y,
-        test_size=0.2,
-        stratify=y,
-        random_state=123
-    )
+    X_train, X_test = X[train_mask], X[~train_mask]
+    y_train, y_test = y[train_mask], y[~train_mask]
 
+    print(f"ℹ️ [INFO] Time-based split. Train: {df.loc[train_mask, 'date'].min()} -> {df.loc[train_mask, 'date'].max()}")
+    print(f"ℹ️ [INFO] Time-based split. Test:  {df.loc[~train_mask, 'date'].min()} -> {df.loc[~train_mask, 'date'].max()}")
     print(f'ℹ️ [INFO] Train features shape: {X_train.shape}')
     print(f'ℹ️ [INFO] Test features shape: {X_test.shape}')
     print(f'ℹ️ [INFO] Train fraud rate: {y_train.mean():.5f}')
@@ -53,4 +61,10 @@ def split_data(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series,
 
     return X_train, X_test, y_train, y_test
 
-    
+def split_validation(X_train: pd.DataFrame, y_train: pd.Series, val_size: float = VAL_SIZE) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series]:
+    """
+    Splits a chronologically sorted training set (as returned by split_data) into an earlier 'fit' part
+    and a later 'validation' part. Used for threshold selection (train.py) and kept out of tuning (tune.py).
+    """
+    n_val = int(len(X_train) * val_size)
+    return X_train.iloc[:-n_val], X_train.iloc[-n_val:], y_train.iloc[:-n_val], y_train.iloc[-n_val:]

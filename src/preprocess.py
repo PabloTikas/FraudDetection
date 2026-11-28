@@ -59,7 +59,8 @@ def preprocess_data(data_path: str) -> None:
     # Dropping features
 
     try:
-        features_to_drop = ['date', 'expires', 'acct_open_date', 'year_pin_last_changed', 'retirement_age']
+        # v2: 'date' is kept so split_data can do a time-based split. It is dropped there, never used as a feature.
+        features_to_drop = ['expires', 'acct_open_date', 'year_pin_last_changed', 'retirement_age']
         df.drop(features_to_drop, axis=1, inplace=True)
     except Exception as e:
         print(f'⚠️ [SYS] An error ocurred while dropping features: {e}.')
