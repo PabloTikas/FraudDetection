@@ -1,4 +1,10 @@
+import numpy as np
 import pandas as pd
+from sklearn.metrics import precision_recall_curve
+
+# Operating-point goal (v2): maximize recall subject to precision >= MIN_PRECISION.
+# The threshold is chosen on a time-based validation slice of the training period, never on the test set.
+MIN_PRECISION = 0.5
 
 # Fraction of the (time-ordered) training period held out as validation for threshold selection.
 VAL_SIZE = 0.15
@@ -68,3 +74,29 @@ def split_validation(X_train: pd.DataFrame, y_train: pd.Series, val_size: float 
     """
     n_val = int(len(X_train) * val_size)
     return X_train.iloc[:-n_val], X_train.iloc[-n_val:], y_train.iloc[:-n_val], y_train.iloc[-n_val:]
+
+def choose_threshold(y_true: pd.Series, y_prob: np.ndarray, min_precision: float = MIN_PRECISION) -> dict:
+    """
+    Picks the threshold with the highest recall among those with precision >= min_precision
+    (ties broken by higher precision). If no threshold reaches min_precision, falls back to the
+    max-F1 threshold and reports goal_met=False.
+    """
+    precision, recall, thresholds = precision_recall_curve(y_true, y_prob)
+    p, r = precision[:-1], recall[:-1]  # last PR point has no associated threshold
+
+    ok = p >= min_precision
+    if ok.any():
+        candidates = np.flatnonzero(ok & (r == r[ok].max()))
+        idx = candidates[np.argmax(p[candidates])]
+        goal_met = True
+    else:
+        f1 = np.where(p + r > 0, 2 * p * r / np.maximum(p + r, 1e-12), 0)
+        idx = int(np.argmax(f1))
+        goal_met = False
+
+    return {
+        'threshold': float(thresholds[idx]),
+        'precision': float(p[idx]),
+        'recall': float(r[idx]),
+        'goal_met': goal_met,
+    }
