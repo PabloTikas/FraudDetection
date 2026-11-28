@@ -1,120 +1,168 @@
 # FraudDetection
-An end-to-end machine learning project for fraud detection in financial transactions.
 
-## Executive Summary
-
-This project walks through the full lifecycle of a machine learning product, from raw data exploration to a containerized, deployed web application. Starting with a synthetic financial transactions dataset, I performed exploratory data analysis, built and tuned a fraud detection classifier, then packaged the model behind a FastAPI backend and a Gradio frontend — all containerized with Docker and deployed to Hugging Face Spaces.
-
-**Key learnings:**
-- **Phase 1 — EDA & Tableau:** How to query a relational dataset with SQL to uncover data quality issues, distribution patterns, and fraud signals before touching any model; and how to translate those findings into an interactive dashboard that tells a clear story to a non-technical audience.
-- **Phase 2 — Modeling & Experimentation:** Navigating class imbalance in fraud detection and choosing evaluation metrics (Recall, F1, PR-AUC) that reflect real business cost; and running systematic, reproducible experiments with Optuna for hyperparameter optimization.
-- **Phase 3 — Modularization:** Refactoring Jupyter notebooks into a clean, importable Python module structure with well-separated concerns, so the codebase can grow and be reused beyond the notebook environment.
-- **Phase 4 — Serving:** Building a REST API with FastAPI (Pydantic validation, automatic OpenAPI docs) and coupling it to an interactive Gradio UI so non-technical users can interact with the model directly.
-- **Phase 5 — Containerization:** Writing a Dockerfile from scratch — layer ordering for cache efficiency, system-level dependencies for ML wheels, and exposing multiple ports for a multi-service app.
-- **Phase 6 — Deployment:** Deploying a containerized ML app to Hugging Face Spaces and validating the end-to-end flow in a production-like environment.
+An end-to-end machine learning project for fraud detection in financial transactions: from SQL exploration and a Tableau dashboard, through modeling and experiment tracking, to a containerized FastAPI + Gradio app deployed on Hugging Face Spaces.
 
 **Live demo:** https://huggingface.co/spaces/PabloTikas/FraudDetectionApp
-
 **Fraud Analysis Dashboard:** https://public.tableau.com/app/profile/pablo.tikas.pueyo/viz/FraudDashboard_17748659627020/Dashboard1
 
+> **Note:** the deployed app still serves the **v1** model (`app/serving_model.pkl`). It has not yet been replaced with a v2 model.
 
-## Use of Artificial Intelligence
+## Contents
 
-Most of the code in this project was written by myself, using AI tools (Claude and ChatGPT) primarily for debugging — looking up error messages, understanding unexpected behavior, and validating my reasoning. I believe this is the most effective way to learn in a project like this: doing the work yourself and using AI to unblock, not to shortcut.
+- [Results at a Glance](#results-at-a-glance)
+- [Project Versions](#project-versions)
+- [Repository Structure](#repository-structure)
+- [How to Run](#how-to-run)
+- [Data Source](#data-source)
+- [Project Phases](#project-phases)
+- [Use of Artificial Intelligence](#use-of-artificial-intelligence)
 
-The two areas where I leaned on AI more like a copilot were the **Gradio frontend** and the **Dockerfile**. Both were outside my prior experience. For the frontend, AI helped me structure the component layout and understand Gradio's API. For the Dockerfile, it helped me grasp the fundamentals of containerization — layer ordering, caching strategies, and how to expose multiple services — which I then applied and adapted myself.
+## Results at a Glance
 
-## Data source
+| Version | How the model is evaluated | Test PR-AUC | Precision | Recall |
+|---------|----------------------------|-------------|-----------|--------|
+| v1 *(unreliable)* | Random split, features with label leakage | 0.800 | 0.263 | 0.854 |
+| v2 static | Trained once, scores the next ~2 years | 0.018 | 0.126 | 0.016 |
+| **v2 walk-forward** | **Retrained monthly, 30-day label delay** | **0.886** | **0.280** | **0.932** |
+
+v2 numbers are on the same test period (Dec 2017 – Oct 2019, 3,031 frauds among 1.69M transactions). A random model would score a PR-AUC of about 0.002.
+
+- **The fraud pattern changes at the end of 2017.** From 2010 to 2016, about 85% of frauds are online. From late 2017, 97% are in-person transactions in a single city. A model trained once before that change misses almost all later fraud.
+- **Monthly retraining recovers in 2–3 months:** PR-AUC is ≥ 0.81 in every month from March 2018 on.
+- **v1's 0.80 hid both problems.** Its random split put post-change frauds into training, and its features were computed from the labels.
+- **Caveat:** the new pattern is very easy to learn once seen, so the 0.886 says more about this synthetic dataset than about real-world fraud.
+
+Full analysis: [`reports/FinalModelEvaluation.md`](reports/FinalModelEvaluation.md)
+
+## Project Versions
+
+The modeling pipeline has gone through **two versions**. Both are kept for comparison: each is logged as its own MLflow run in the `FraudDetection` experiment.
+
+### v1: original pipeline (superseded)
+
+A review of v1 found methodological errors that made its reported results **overly optimistic**:
+
+| # | Error in v1 | Why it is a problem |
+|---|-------------|---------------------|
+| 1 | `trans_count_cli`, `avg_amount_cli`, `max_amount_cli` and `trans_count_card` were computed with `df[df['target']==0]` over the **full dataset, before the train/test split**. | **Label leakage.** The features were computed using the labels, used future transactions, and included test rows, so test-set information reached training. |
+| 2 | The train/test split was a **random stratified split**. | Past and future transactions ended up in both train and test. In production, a model always scores transactions that happen *after* its training data, and a random split doesn't test that. |
+| 3 | Hyperparameter tuning used a **shuffled `StratifiedKFold`**. | Same issue inside cross-validation: folds trained on the future and validated on the past. |
+| 4 | Metrics were reported only at the default **0.5 threshold**. | 0.5 isn't tied to any business goal. |
+
+### v2: corrected pipeline (current)
+
+| # | Fix in v2 | Where |
+|---|-----------|-------|
+| 1 | **Point-in-time, label-free aggregates**: each transaction only uses the client's/card's *strictly earlier* transactions (count, mean and max amount). | `src/load.py` |
+| 2 | **Time-based split**: train on the earliest 80% of the timeline, test on the most recent 20%. | `src/_utils.py` |
+| 3 | **Time-ordered CV** (`TimeSeriesSplit`) for tuning. Folds with no frauds in their validation window are skipped, because fraud in this dataset comes in waves. | `src/tune.py` |
+| 4 | **Goal-based threshold**: maximize recall with precision ≥ 0.5, chosen on data *before* the period being scored, never on the test set. A precision-recall curve is saved. | `src/train.py`, `src/evaluate.py` |
+| 5 | **Walk-forward evaluation**: retrain monthly on the most recent 24 months, with a 30-day label delay, and score the following month. This is how the model would run in production. | `src/walk_forward.py` |
+
+A logistic regression baseline was also evaluated in v2. It stayed close to random in every setup, so it was dropped (details in the [report](reports/FinalModelEvaluation.md#6-methodology-notes-and-next-steps)).
+
+## Repository Structure
+
+```
+FraudDetection/
+├── app/                      # Serving layer (deployed to Hugging Face Spaces)
+│   ├── api.py                #   FastAPI prediction endpoint with Pydantic validation
+│   ├── frontend.py           #   Gradio UI that calls the API
+│   ├── model.py              #   Loads serving_model.pkl and runs predictions
+│   ├── serving_model.pkl     #   Model artifact (Git LFS), currently the v1 model
+│   ├── valid_categories.json #   Allowed values for categorical inputs
+│   ├── app_requirements.txt  #   Pinned runtime dependencies for the container
+│   └── runapp.sh             #   Starts API + frontend inside the container
+├── notebooks/                # Exploration and one-off data preparation
+│   ├── create_labels_file.ipynb       # train_fraud_labels.json -> binary_train_labels.csv
+│   ├── data_cleaning.ipynb
+│   ├── modeling.ipynb                 # Model comparison and experiments (v1)
+│   └── create_valid_categories.ipynb  # Builds app/valid_categories.json
+├── reports/
+│   ├── FinalModelEvaluation.md        # v1 and v2 results and analysis
+│   ├── RawDataReport.md               # Schema and data-quality report of the raw tables
+│   ├── FraudDashboard.twb             # Tableau dashboard
+│   └── figures/                       # Plots used in the evaluation report
+├── sql/                      # EDA and raw-data-report queries (Phase 1)
+├── src/                      # Training pipeline
+│   ├── pipeline.py           #   Runs all phases below in order
+│   ├── load.py               #   Merge raw tables, clean, point-in-time aggregates
+│   ├── preprocess.py         #   Temporal features, data-quality filters, dtypes
+│   ├── tune.py               #   Optuna tuning with time-ordered CV
+│   ├── train.py              #   Train XGBoost, choose threshold on validation, log to MLflow
+│   ├── evaluate.py           #   Test-set metrics, PR curve, MLflow logging
+│   ├── walk_forward.py       #   Monthly-retraining evaluation (run separately)
+│   └── _utils.py             #   Time-based split, validation split, threshold selection
+├── Dockerfile
+├── requirements.txt          # Development dependencies
+└── requirements-lock.txt     # Fully pinned development environment
+```
+
+`data/` and `outputs/` (MLflow database, tuning results, evaluation files, logs) are generated locally and not tracked in git.
+
+## How to Run
+
+**1. Environment** (Python 3.11)
+```bash
+python -m venv .venv
+.venv\Scripts\activate          # Windows  (Linux/macOS: source .venv/bin/activate)
+pip install -r requirements.txt
+```
+
+**2. Data.** Download the [Kaggle dataset](https://www.kaggle.com/datasets/computingvictor/transactions-fraud-datasets) into `data/raw/`. Then:
+- create `binary_train_labels.csv` with `notebooks/create_labels_file.ipynb` (it reads and writes in `data/`) and move it to `data/raw/`;
+- create `data/raw/mcc_codes.csv` (`mcc_code;description`, semicolon-separated) from the dataset's MCC codes file.
+
+**3. Training pipeline** (load → preprocess → split → tune → train → evaluate; about 35 min on 8 cores / 16 GB RAM)
+```bash
+python -X utf8 src/pipeline.py
+```
+
+**4. Walk-forward evaluation** (about 45 min; uses the hyperparameters from step 3)
+```bash
+python -X utf8 src/walk_forward.py
+```
+
+**5. Inspect experiments**
+```bash
+mlflow ui --backend-store-uri sqlite:///outputs/mlruns.db
+```
+
+**6. Run the app locally**
+```bash
+docker build -t fraud-detection .
+docker run -p 7860:7860 -p 8000:8000 fraud-detection
+```
+Gradio UI: http://localhost:7860 · API docs: http://localhost:8000/docs
+
+## Data Source
+
 **Financial Transactions Dataset: Analytics (Kaggle)**
 
 *This comprehensive financial dataset created by Caixabank Tech for the 2024 AI Hackathon combines transaction records, customer information, and card data from a banking institution, spanning across the 2010s decade. The dataset is designed for multiple analytical purposes, including synthetic fraud detection, customer behavior analysis, and expense forecasting.*
 
 https://www.kaggle.com/datasets/computingvictor/transactions-fraud-datasets
 
-**Observation:** User and card attributes are static snapshots, not historical records. Features like `current_age`, `yearly_income`, and `per_capita_income` 
-may not reflect their actual values at transaction time. Additionally, engineered features such as `avg_amount_cli`, `trans_count_cli`, and `years_since_pin_change` 
-are computed using the entire dataset, introducing potential data leakage. These limitations are acknowledged and accepted throughout the project.
+**Limitations**
+- **Static snapshots.** User and card attributes are snapshots, not historical records. Features like `current_age`, `yearly_income`, `per_capita_income` and `years_since_pin_change` (derived from `year_pin_last_changed`) may not reflect their values at transaction time. This is accepted throughout the project.
+- **Fraud comes in waves.** Yearly fraud rates range from 0.004% to 0.31%, January to October 2017 contain no frauds, and the fraud pattern changes at the end of 2017. See [`reports/RawDataReport.md`](reports/RawDataReport.md) and the evaluation report.
 
-## Phase 1: Exploratory Data Analysis
+## Project Phases
 
-### Phase Goals
+| Phase | Goal | Key learnings | Tech stack |
+|-------|------|---------------|------------|
+| **1. EDA & Dashboard** | Understand the dataset, write a raw data report and build an interactive dashboard | Querying a relational dataset with SQL to find data-quality issues, distributions and fraud signals before modeling; telling a clear story to a non-technical audience | DBeaver, SQL, Tableau Public |
+| **2. Modeling & Experimentation** | Prepare the data, choose a fraud-appropriate metric, compare models and tune the best one | Handling extreme class imbalance; choosing metrics (recall, F1, PR-AUC) that reflect business cost; reproducible tuning with Optuna | Jupyter, pandas, scikit-learn, XGBoost, Optuna, matplotlib, seaborn, uv |
+| **3. Modularization** | Turn the notebooks into a clean, importable Python pipeline | Separating concerns (load, preprocess, tune, train, evaluate) so the code can grow beyond notebooks | Python modules, MLflow |
+| **4. Serving** | Expose the model as a REST API with a frontend for non-technical users | Pydantic validation and automatic OpenAPI docs; coupling an API to an interactive UI | FastAPI, Uvicorn, Gradio |
+| **5. Containerization** | Package API, frontend and model into one reproducible image | Layer ordering for caching, system dependencies for ML wheels, running two services in one container | Docker |
+| **6. Deployment** | Publish the app at a public URL with no infrastructure to manage | Validating the end-to-end flow in a production-like environment | Hugging Face Spaces (Docker runtime), GitHub |
+| **7. Methodology review (v2)** | Find and fix the evaluation errors of v1 | Label leakage and why a random split overstates performance; time-based splits and CV; choosing thresholds for a stated goal; concept drift and why fraud models must be retrained | pandas, XGBoost, scikit-learn, MLflow |
 
-- Develop a deep understanding of the dataset: fields in each table, relationships between fields, number of records, number of nulls, etc.
-- Create an exhaustive report on the raw dataset.
-- Create an insightful, interactive dashboard.
+## Use of Artificial Intelligence
 
-### Tech Stack
+**v1:** Most of the code in this project was written by myself, using AI tools (Claude and ChatGPT) primarily for debugging — looking up error messages, understanding unexpected behavior, and validating my reasoning. I believe this is the most effective way to learn in a project like this: doing the work yourself and using AI to unblock, not to shortcut.
 
-- **DBeaver** for database management + SQL queries.
-- **Tableau Public** for data visualization.
+The two areas where I leaned on AI more like a copilot were the **Gradio frontend** and the **Dockerfile**. Both were outside my prior experience. For the frontend, AI helped me structure the component layout and understand Gradio's API. For the Dockerfile, it helped me grasp the fundamentals of containerization — layer ordering, caching strategies, and how to expose multiple services — which I then applied and adapted myself.
 
-## Phase 2: Modeling & Experimentation.
-
-### Phase Goals
-
-- Preprocess and prepare the dataset for modeling.
-- Define a fraud-appropiate evaluation metric.
-- Train and compare multiple classification models, tracking experiments systematically to ensure reproducibility and fair comparison.
-- Select the best-performing model and optimize it through hyperparameter tuning.
-- Evaluate final model performance on the test set and create a comprehensive Phase Report.
-
-### Tech Stack
-
-- **Jupyter Notebook** on **VSCode** as the development environment.
-- **UV** for project dependencies management.
-- Python Libraries:
-    - **pandas** for Data Processing and Feature Engineering.
-    - **scikit-learn** for Data Splitting and Modeling.
-    - **optuna** for Hyperparameter Optimization.
-    - **matplotlib** and **seaborn** for Visualization and Reporting.
-
-## Phase 3: Modularization
-
-### Phase Goals
-
-- Refactor the experimental Jupyter notebooks into a clean, importable Python module structure.
-- Separate concerns: data loading, preprocessing, training, tuning, and evaluation each become standalone, reusable components.
-- Ensure the model artifact and its prediction pipeline can be imported cleanly by the serving layer.
-
-### Tech Stack
-
-- **Python modules** replacing notebook cells.
-- **UV** for dependency management.
-- **MLflow** for model artifact serialization and versioning.
-
-## Phase 4: Serving (FastAPI + Frontend)
-
-### Phase Goals
-
-- Expose the model as a REST API so predictions can be requested programmatically.
-- Build an interactive frontend that lets non-technical users submit transactions and receive fraud predictions without writing any code.
-
-### Tech Stack
-
-- **FastAPI** for the prediction API (input validation via Pydantic, automatic OpenAPI docs).
-- **Gradio** for the interactive web frontend.
-- **Uvicorn** as the ASGI server for FastAPI.
-
-## Phase 5: Containerization
-
-### Phase Goals
-
-- Package the entire application (API + frontend + model artifact) into a single, reproducible Docker image.
-- Ensure the image runs identically in any environment without manual dependency setup.
-
-### Tech Stack
-
-- **Docker** for containerization.
-- A multi-service launch script (`runapp.sh`) that starts both the FastAPI backend and the Gradio frontend inside the same container.
-
-## Phase 6: Deployment to Hugging Face Spaces
-
-### Phase Goals
-
-- Deploy the containerized application to a publicly accessible URL with zero infrastructure management.
-- Validate the end-to-end flow in a production-like environment.
-
-### Tech Stack
-
-- **Hugging Face Spaces** (Docker runtime) for hosting.
-- **GitHub** as the source repository connected to the Space.
+**v2:** The v2 corrections (point-in-time features, time-based split and CV, threshold selection, PR curve, the walk-forward evaluation, and the related documentation) were developed with the help of an **AI coding assistant (Claude Code)**, which was used to **develop and test code faster**. I identified the v1 issues and defined the fixes, then reviewed the resulting changes before running the pipeline.
