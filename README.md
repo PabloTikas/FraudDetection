@@ -5,7 +5,7 @@ An end-to-end machine learning project for fraud detection in financial transact
 **Live demo:** https://huggingface.co/spaces/PabloTikas/FraudDetectionApp
 **Fraud Analysis Dashboard:** https://public.tableau.com/app/profile/pablo.tikas.pueyo/viz/FraudDashboard_17748659627020/Dashboard1
 
-> **Note:** the deployed app still serves the **v1** model (`app/serving_model.pkl`). It has not yet been replaced with a v2 model.
+**Served model (v2):** the last model of the walk-forward evaluation. It was trained on the 24 most recent months of labeled data (Sep 2017 – Sep 2019), and its decision threshold (0.156) was chosen on August 2019 for the goal *max recall with precision ≥ 0.5*. On October 2019, the last month in the dataset, it reaches PR-AUC 0.998, precision 0.99 and recall 1.00. See [`app/serving_config.json`](app/serving_config.json).
 
 ## Contents
 
@@ -58,6 +58,7 @@ A review of v1 found methodological errors that made its reported results **over
 | 3 | **Time-ordered CV** (`TimeSeriesSplit`) for tuning. Folds with no frauds in their validation window are skipped, because fraud in this dataset comes in waves. | `src/tune.py` |
 | 4 | **Goal-based threshold**: maximize recall with precision ≥ 0.5, chosen on data *before* the period being scored, never on the test set. A precision-recall curve is saved. | `src/train.py`, `src/evaluate.py` |
 | 5 | **Walk-forward evaluation**: retrain monthly on the most recent 24 months, with a 30-day label delay, and score the following month. This is how the model would run in production. | `src/walk_forward.py` |
+| 6 | **Serving model**: the app serves the last walk-forward model and applies its goal-based threshold instead of 0.5. | `src/export_model.py`, `app/model.py` |
 
 A logistic regression baseline was also evaluated in v2. It stayed close to random in every setup, so it was dropped (details in the [report](reports/FinalModelEvaluation.md#6-methodology-notes-and-next-steps)).
 
@@ -68,8 +69,9 @@ FraudDetection/
 ├── app/                      # Serving layer (deployed to Hugging Face Spaces)
 │   ├── api.py                #   FastAPI prediction endpoint with Pydantic validation
 │   ├── frontend.py           #   Gradio UI that calls the API
-│   ├── model.py              #   Loads serving_model.pkl and runs predictions
-│   ├── serving_model.pkl     #   Model artifact (Git LFS), currently the v1 model
+│   ├── model.py              #   Loads the model and threshold, runs predictions
+│   ├── serving_model.pkl     #   v2 model artifact (Git LFS), created by src/export_model.py
+│   ├── serving_config.json   #   Decision threshold and training metadata of the served model
 │   ├── valid_categories.json #   Allowed values for categorical inputs
 │   ├── app_requirements.txt  #   Pinned runtime dependencies for the container
 │   └── runapp.sh             #   Starts API + frontend inside the container
@@ -92,6 +94,7 @@ FraudDetection/
 │   ├── train.py              #   Train XGBoost, choose threshold on validation, log to MLflow
 │   ├── evaluate.py           #   Test-set metrics, PR curve, MLflow logging
 │   ├── walk_forward.py       #   Monthly-retraining evaluation (run separately)
+│   ├── export_model.py       #   Builds the serving model and threshold for the app
 │   └── _utils.py             #   Time-based split, validation split, threshold selection
 ├── Dockerfile
 ├── requirements.txt          # Development dependencies
@@ -123,12 +126,17 @@ python -X utf8 src/pipeline.py
 python -X utf8 src/walk_forward.py
 ```
 
-**5. Inspect experiments**
+**5. Export the serving model** (about 2 min; writes `app/serving_model.pkl` and `app/serving_config.json`)
+```bash
+python -X utf8 src/export_model.py
+```
+
+**6. Inspect experiments**
 ```bash
 mlflow ui --backend-store-uri sqlite:///outputs/mlruns.db
 ```
 
-**6. Run the app locally**
+**7. Run the app locally**
 ```bash
 docker build -t fraud-detection .
 docker run -p 7860:7860 -p 8000:8000 fraud-detection
@@ -165,4 +173,4 @@ https://www.kaggle.com/datasets/computingvictor/transactions-fraud-datasets
 
 The two areas where I leaned on AI more like a copilot were the **Gradio frontend** and the **Dockerfile**. Both were outside my prior experience. For the frontend, AI helped me structure the component layout and understand Gradio's API. For the Dockerfile, it helped me grasp the fundamentals of containerization — layer ordering, caching strategies, and how to expose multiple services — which I then applied and adapted myself.
 
-**v2:** The v2 corrections (point-in-time features, time-based split and CV, threshold selection, PR curve, the walk-forward evaluation, and the related documentation) were developed with the help of an **AI coding assistant (Claude Code)**, which was used to **develop and test code faster**. I identified the v1 issues and defined the fixes, then reviewed the resulting changes before running the pipeline.
+**v2:** The v2 corrections (point-in-time features, time-based split and CV, threshold selection, PR curve, the walk-forward evaluation, the serving-model export, and the related documentation) were developed with the help of an **AI coding assistant (Claude Code)**, which was used to **develop and test code faster**. I identified the v1 issues and defined the fixes, then reviewed the resulting changes before running the pipeline.

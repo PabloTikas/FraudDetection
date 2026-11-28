@@ -83,6 +83,18 @@ This simulates production: every month, the model is retrained on recent data an
 - **Why precision (0.28) is below the 0.5 goal.** The thresholds for January–March 2018 were chosen on months where the model hadn't adapted yet. That produced very low thresholds (around 0.01–0.02) that flagged 6,870 transactions in those three months, vs. 3,216 in the other 20 test periods combined. As a secondary figure, *computed after seeing the results*: from March 2018 on, pooled precision is 0.54 and recall 0.97, which meets the goal.
 - **The score partly reflects how easy the new pattern is.** In the test period, 86% of Rome transactions are fraud, so once the model has seen it, it's close to a one-feature rule. Don't read 0.886 as "this model would get 0.89 on real data".
 
+### Served model
+
+The app serves the **last model of this evaluation**: the one that scores October 2019, the final month of the dataset. `src/export_model.py` rebuilds it with the same rules and writes `app/serving_model.pkl` and `app/serving_config.json`:
+
+| Item | Value |
+|------|-------|
+| Training window | 2017-09-01 → 2019-09-01 (24 months, 30-day label delay) |
+| Decision threshold | 0.156, chosen on August 2019 out-of-time predictions |
+| October 2019 (not seen in training) | PR-AUC 0.998 · precision 0.99 · recall 1.00 (175 of 175 frauds, 2 false alarms) |
+
+The rebuild matches the walk-forward run exactly (same threshold and same October PR-AUC). The dataset ends in October 2019, so in a real deployment this model would be retrained monthly in the same way.
+
 ---
 
 ## 4. v2: model trained once (static)
