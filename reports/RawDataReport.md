@@ -73,6 +73,8 @@ Table containing fraudulent/non-fraudulent labels for card transactions.
 
 ***Note:** Even though there are no nulls in this table, one must notice the difference between the number of rows in the 'transactions' table (+13M rows) and this 'binary_train_labels' table (<9M rows). This means that when joined together, there will be transactions left unlabelled (i.e. with null values).*
 
+***Note (added in v2):** When joined with the transactions' dates, fraud turns out to come in **waves** rather than being spread evenly over time. Yearly fraud rates range from 0.004% (2011) to 0.31% (2010), January to October 2017 contain no frauds in the cleaned dataset, and from late 2017 almost all fraud moves from online transactions to in-person transactions in a single city (Rome). This matters for any time-based evaluation; see [FinalModelEvaluation.md](FinalModelEvaluation.md).*
+
 ###### Grouping fields
 *These are fields that can be used to group data*
 - **is_fraud:** 2 categories
